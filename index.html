@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>BDry Pull Parts</title>
+  <!--
+    BDry Pull Parts: the crew scans shelf tags live with the phone camera, sets how many, and saves
+    the whole trip at once. Hosted on GitHub Pages (Google's own pages can't use the camera).
+    This file holds no stock data: the item list and every save go through the BDry Stock web app
+    (Apps Script doPost), which checks the shop PIN on every request.
+  -->
+  <!-- QR reader for phones without a built-in one (iPhones). Pinned version, checked by hash. -->
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"
+          integrity="sha384-hStSInNIZ8ljtOVrmrgf7zdHMapaLBWoSnPTtF0nzsybp4+LuhDz6sHuEVpWIX8o"
+          crossorigin="anonymous"></script>
+  <style>
+    :root {
+      --ink: #13242f;
+      --muted: #52636e;
+      --line: #cfd8dd;
+      --bg: #eef1f3;
+      --card: #ffffff;
+      --blue: #0b5c8a;
+      --green: #1b7f4b;
+      --red: #b3261e;
+      --glow: #fff4d6;
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    header { background: var(--ink); color: #fff; padding: 12px 16px; font-weight: 700; letter-spacing: .02em; }
+    main { max-width: 480px; margin: 0 auto; padding: 16px 16px 120px; }
+    .subtle { color: var(--muted); font-size: 15px; margin: 0; }
+    label { display: block; margin-top: 14px; font-size: 14px; font-weight: 600; }
+    input, select {
+      display: block; width: 100%; margin-top: 4px; padding: 12px;
+      border: 1px solid var(--line); border-radius: 8px;
+      background: var(--card); color: var(--ink);
+      font: inherit; font-size: 17px; /* 16px or more stops iPhones zooming in on focus */
+    }
+    button {
+      display: flex; align-items: center; justify-content: center; text-align: center;
+      width: 100%; min-height: 58px; margin: 0; padding: 10px 12px;
+      border: 0; border-radius: 10px;
+      font: inherit; font-size: 19px; font-weight: 700;
+      cursor: pointer; touch-action: manipulation; user-select: none;
+    }
+    button:disabled { opacity: .55; cursor: default; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+    a { color: var(--blue); }
+
+    .seg { display: flex; margin-top: 16px; border: 2px solid var(--ink); border-radius: 10px; overflow: hidden; }
+    .seg button { flex: 1; min-height: 48px; border-radius: 0; background: var(--card); color: var(--ink); font-size: 16px; }
+    .seg button + button { border-left: 2px solid var(--ink); }
+    .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+
+    .msg { margin: 16px 0 0; padding: 10px 12px; border-left: 4px solid var(--blue); background: var(--card); font-size: 16px; }
+    .msg.ok { border-color: var(--green); }
+    .msg.error { border-color: var(--red); color: var(--red); font-weight: 600; }
+    .msg:empty { display: none; }
+
+    /* Live scanner: stays at the top of the screen while you scroll the list under it. */
+    .scanner { position: sticky; top: 0; z-index: 5; margin: 0 -16px; background: #000; }
+    .scanner[hidden] { display: none; }
+    .scanner video { display: block; width: 100%; height: 36vh; max-height: 340px; object-fit: cover; }
+    .scanner .aim {
+      position: absolute; left: 50%; top: 50%; width: 58vw; max-width: 260px; aspect-ratio: 1;
+      transform: translate(-50%, -50%); border: 3px solid rgba(255,255,255,.85); border-radius: 14px;
+      box-shadow: 0 0 0 100vmax rgba(0,0,0,.28); pointer-events: none; transition: border-color .15s;
+    }
+    .scanner .aim.hit { border-color: #3ddc84; }
+    .scanner .hint { position: absolute; left: 0; right: 0; bottom: 6px; margin: 0; color: #fff; text-align: center; font-size: 14px; text-shadow: 0 1px 2px #000; }
+
+    h2 { font-size: 15px; margin: 22px 0 0; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+    .empty { margin-top: 8px; padding: 18px 14px; border: 2px dashed var(--line); border-radius: 10px; color: var(--muted); text-align: center; }
+
+    .card { margin-top: 10px; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; transition: background .6s; }
+    .card.flash { background: var(--glow); }
+    .card.bad { border: 2px solid var(--red); }
+    .card .top { display: flex; align-items: flex-start; gap: 10px; }
+    .card .what { flex: 1; min-width: 0; }
+    .eyebrow { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+    .name { font-weight: 700; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+    .remove { flex: none; width: auto; min-height: 40px; padding: 6px 10px; background: var(--card); color: var(--red); border: 1px solid var(--line); font-size: 15px; }
+    .problem { margin: 8px 0 0; color: var(--red); font-weight: 600; font-size: 15px; }
+    .choice { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-weight: 500; font-size: 16px; }
+    .choice input { width: 22px; height: 22px; margin: 0; flex: none; }
+    .stepper { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+    .stepper button { flex: none; width: 60px; min-height: 52px; background: var(--card); color: var(--ink); border: 2px solid var(--ink); font-size: 28px; line-height: 1; }
+    .stepper input { flex: 1; min-width: 0; margin: 0; text-align: center; font-size: 24px; font-weight: 700; padding: 8px; }
+    .unit { margin: 4px 0 0; color: var(--muted); font-size: 14px; text-align: center; }
+
+    .bar {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
+      background: var(--card); border-top: 1px solid var(--line); box-shadow: 0 -2px 10px rgba(0,0,0,.08);
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    }
+    .bar[hidden] { display: none; }
+    .bar .inner { display: flex; gap: 10px; max-width: 480px; margin: 0 auto; }
+    .bar button { height: 60px; min-height: 0; }
+    .bar .scan { flex: 3; background: var(--blue); color: #fff; }
+    .bar .scan.on { background: var(--card); color: var(--blue); border: 2px solid var(--blue); }
+    .bar .save { flex: 2; background: var(--ink); color: #fff; }
+
+    .result { padding: 20px 0 8px; text-align: center; }
+    .badge { width: 80px; height: 80px; margin: 0 auto 12px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 44px; font-weight: 700; background: var(--green); }
+    .result h1 { font-size: 26px; margin: 0 0 6px; }
+    .saved { margin: 14px 0 0; padding: 0; list-style: none; text-align: left; }
+    .saved li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .saved b { display: inline-block; min-width: 3.2em; }
+    .next { margin-top: 20px; background: var(--blue); color: #fff; }
+    .undo { margin-top: 12px; background: var(--card); color: var(--ink); border: 2px solid var(--ink); font-size: 17px; }
+
+    .pin h1 { font-size: 26px; margin: 18px 0 6px; }
+    .pin input { font-size: 30px; letter-spacing: .4em; text-align: center; font-weight: 700; }
+    .pin button { margin-top: 16px; background: var(--blue); color: #fff; }
+    .foot { margin-top: 28px; text-align: center; font-size: 14px; }
+    .linkish { display: inline; width: auto; min-height: 0; padding: 0; background: none; color: var(--blue); font-size: 14px; font-weight: 400; text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header>BDry Pull Parts</header>
+  <main id="app"></main>
+
+  <script>
+    /* ---------- Where saves go: the BDry Stock web app (Apps Script) ---------- */
+    var API_URL = 'https://script.google.com/macros/s/AKfycbxW3mg5MkbBInRTSxPGb9KrBRUfdpCgQaR7uWjpxDdpoOqThrV_FuTZ2fC53zJiWnwItw/exec';
+    var OUR_CHECKS = /^(Pick|Type|How many|Scan|Save at most|Not on the item list|Wrong PIN|Too many wrong PINs|The shop PIN)/;
+    var SIGNAL = 'That did not save. Check your signal and tap Save again. Your list is still here.';
+
+    var app = document.getElementById('app');
+    var DATA = null;   // { items, maxQty, maxLines, undoMinutes } from the web app
+    var byId = {};
+
+    function h(tag, props, kids) {
+      var node = document.createElement(tag);
+      Object.keys(props || {}).forEach(function (key) { node[key] = props[key]; });
+      [].concat(kids === undefined ? [] : kids).forEach(function (kid) {
+        if (kid !== null && kid !== undefined) node.append(kid);
+      });
+      return node;
+    }
+
+    /* ---------- Remembered on this phone only ---------- */
+
+    function stored(key, fallback) {
+      try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
+    }
+    function store(key, value) {
+      try { localStorage.setItem(key, value); } catch (e) { /* the page still works without it */ }
+    }
+    function forget(key) {
+      try { localStorage.removeItem(key); } catch (e) { /* nothing saved */ }
+    }
+    function recentJobs() {
+      try { return JSON.parse(stored('bdry_jobs', '[]')).filter(function (j) { return typeof j === 'string'; }); } catch (e) { return []; }
+    }
+    function rememberJob(job) {
+      var jobs = recentJobs().filter(function (j) { return j.toLowerCase() !== job.toLowerCase(); });
+      store('bdry_jobs', JSON.stringify([job].concat(jobs).slice(0, 8)));
+    }
+    function newId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+      var bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.prototype.map.call(bytes, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('') + '-p';
+    }
+
+    /* ---------- Talking to the web app ---------- */
+
+    // Every request carries the PIN. Plain-text POST with no cookies: no Google sign-in involved.
+    function api(action, fields, pin) {
+      var body = Object.assign({ action: action, pin: pin === undefined ? stored('bdry_pin', '') : pin }, fields || {});
+      var demo = null;
+      try { demo = window.parent !== window && window.parent.__demoApi; } catch (e) { demo = null; } // local demo only
+      var sent = demo ? Promise.resolve(demo(body)) : fetchWithTimeout(API_URL, {
+        method: 'POST',
+        body: JSON.stringify(body),
+        credentials: 'omit',
+        redirect: 'follow'
+      }, 45000).then(function (r) {
+        if (!r.ok) throw new Error('signal');
+        return r.json();
+      });
+      return sent.then(function (res) {
+        if (!res || !res.ok) {
+          var err = new Error(res && res.error ? res.error : 'signal');
+          err.ours = OUR_CHECKS.test(err.message);
+          throw err;
+        }
+        return res.data;
+      });
+    }
+    function fetchWithTimeout(url, options, ms) {
+      var ctrl = window.AbortController ? new AbortController() : null;
+      if (ctrl) { options.signal = ctrl.signal; setTimeout(function () { ctrl.abort(); }, ms); }
+      return fetch(url, options);
+    }
+    function isPinProblem(err) { return err && /^(Wrong PIN|The shop PIN)/.test(err.message); }
+
+    function useCatalog(data) {
+      DATA = data;
+      byId = {};
+      DATA.items.forEach(function (item) { byId[item.id.toUpperCase()] = item; });
+    }
+
+    /* ---------- The list being built ---------- */
+
+    // cards: newest first. Each is { key, id, line ('' until picked when there are several), qty }.
+    var state = { kind: 'took', cards: [] };
+    var DRAFT_KEY = 'bdry_pull_draft';
+    function loadDraft() {
+      try {
+        var saved = JSON.parse(stored(DRAFT_KEY, 'null'));
+        if (!saved || !Array.isArray(saved.cards)) return;
+        state.kind = saved.kind === 'back' ? 'back' : 'took';
+        state.cards = saved.cards.filter(function (c) { return c && byId[String(c.id).toUpperCase()]; });
+      } catch (e) { /* start empty */ }
+    }
+    function saveDraft() { store(DRAFT_KEY, JSON.stringify(state)); }
+
+    function itemOf(card) { return byId[String(card.id).toUpperCase()]; }
+    function optionOf(card) {
+      var options = itemOf(card).options;
+      if (options.length === 1) return options[0];
+      return options.filter(function (o) { return o.line === card.line; })[0] || null;
+    }
+
+    // Our tags hold "<web app address>?item=SD-05". A bare "SD-05" works too.
+    function idFromCode(text) {
+      var t = String(text || '').trim();
+      var m = t.match(/[?&]item=([^&#]+)/i);
+      if (m) { try { return decodeURIComponent(m[1]).trim(); } catch (e) { return m[1]; } }
+      return /^[A-Za-z0-9]+-[0-9]+$/.test(t) ? t : '';
+    }
+
+    /* ---------- Live scanner ---------- */
+
+    var scanner = { stream: null, timer: null, detector: null, lastText: '', lastAt: 0, wasOn: false, audio: null };
+    var canvas = document.createElement('canvas');
+    var ctx = canvas.getContext('2d', { willReadFrequently: true });
+    var video, panel, aim, scanBtn;
+
+    // Android phones read QR codes themselves (fast). Others use jsQR on each video frame.
+    if ('BarcodeDetector' in window && BarcodeDetector.getSupportedFormats) {
+      BarcodeDetector.getSupportedFormats().then(function (formats) {
+        if (formats.indexOf('qr_code') !== -1) scanner.detector = new BarcodeDetector({ formats: ['qr_code'] });
+      }).catch(function () { /* jsQR it is */ });
+    }
+
+    // Reads the middle of a frame (inside the white box), so a neighbor's tag at the edge is ignored.
+    function readFrame(source, w, hgt) {
+      var side = Math.min(w, hgt) * 0.8;
+      var sx = (w - side) / 2, sy = (hgt - side) / 2;
+      if (scanner.detector) {
+        return scanner.detector.detect(source).then(function (codes) {
+          var best = null, bestOff = Infinity;
+          codes.forEach(function (code) {
+            var b = code.boundingBox;
+            var off = Math.abs(b.x + b.width / 2 - w / 2) + Math.abs(b.y + b.height / 2 - hgt / 2);
+            if (off < bestOff) { best = code; bestOff = off; }
+          });
+          return best ? best.rawValue : null;
+        }).catch(function () { return null; });
+      }
+      if (typeof jsQR !== 'function') return Promise.resolve(null);
+      // Full detail first (small or far tags), then half size, which copes better with a slightly blurry frame.
+      var sizes = [Math.min(720, Math.round(side)), Math.min(400, Math.round(side / 2))];
+      for (var i = 0; i < sizes.length; i++) {
+        var size = sizes[i];
+        canvas.width = canvas.height = size;
+        ctx.drawImage(source, sx, sy, side, side, 0, 0, size, size);
+        var code = jsQR(ctx.getImageData(0, 0, size, size).data, size, size, { inversionAttempts: 'dontInvert' });
+        if (code && code.data) return Promise.resolve(code.data);
+      }
+      return Promise.resolve(null);
+    }
+
+    function startScanner() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        say('This browser cannot use the camera. Try Chrome or Safari, or use "Add without a tag".', 'error');
+        return;
+      }
+      if (!scanner.detector && typeof jsQR !== 'function') {
+        say('The tag reader did not load. Check your signal and reload this page, or use "Add without a tag".', 'error');
+        return;
+      }
+      try {
+        if (!scanner.audio && (window.AudioContext || window.webkitAudioContext)) scanner.audio = new (window.AudioContext || window.webkitAudioContext)();
+        if (scanner.audio && scanner.audio.state === 'suspended') scanner.audio.resume();
+      } catch (e) { /* no beep, still works */ }
+      scanBtn.disabled = true;
+      scanBtn.textContent = 'Starting camera...';
+      navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+        .then(function (stream) {
+          scanner.stream = stream;
+          video.srcObject = stream;
+          return video.play();
+        })
+        .then(function () {
+          panel.hidden = false;
+          drawScanButton();
+          say('Point the camera at a shelf tag. It beeps when it reads one.', '');
+          loop();
+        })
+        .catch(function (err) {
+          stopScanner();
+          var blocked = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+          say(blocked
+            ? 'The camera is blocked for this page. Allow the camera in your browser settings for this site, then tap Start scanner again.'
+            : 'Could not start the camera. Close other apps using it and try again.', 'error');
+        });
+    }
+
+    function stopScanner() {
+      clearTimeout(scanner.timer);
+      if (scanner.stream) scanner.stream.getTracks().forEach(function (t) { t.stop(); });
+      scanner.stream = null;
+      if (video) video.srcObject = null;
+      if (panel) panel.hidden = true;
+      drawScanButton();
+    }
+
+    function loop() {
+      if (!scanner.stream) return;
+      var ready = video.readyState >= 2 && video.videoWidth;
+      (ready ? readFrame(video, video.videoWidth, video.videoHeight) : Promise.resolve(null))
+        .then(function (text) { if (text) onCode(text); })
+        .catch(function () { /* try the next frame */ })
+        .then(function () { if (scanner.stream) scanner.timer = setTimeout(loop, 120); });
+    }
+
+    function onCode(text) {
+      var now = Date.now();
+      // Holding the camera on the same tag shouldn't keep adding it.
+      if (text === scanner.lastText && now - scanner.lastAt < 3000) { scanner.lastAt = now; return; }
+      scanner.lastText = text;
+      scanner.lastAt = now;
+      var id = idFromCode(text);
+      var item = id && byId[id.toUpperCase()];
+      if (!item) {
+        feedback(false);
+        say(id ? 'Tag ' + id + ' is not on the item list. Tell the office about this tag.' : 'That QR code is not one of our shelf tags.', 'error');
+        return;
+      }
+      feedback(true);
+      addItem(item, 'scan');
+    }
+
+    function feedback(good) {
+      if (aim) {
+        aim.classList.add('hit');
+        setTimeout(function () { aim.classList.remove('hit'); }, 400);
+      }
+      try { if (navigator.vibrate) navigator.vibrate(good ? 60 : [80, 60, 80]); } catch (e) { /* no buzz */ }
+      try {
+        var a = scanner.audio;
+        if (!a) return;
+        var osc = a.createOscillator(), gain = a.createGain();
+        osc.frequency.value = good ? 1400 : 320;
+        gain.gain.value = 0.12;
+        osc.connect(gain);
+        gain.connect(a.destination);
+        osc.start();
+        osc.stop(a.currentTime + (good ? 0.1 : 0.35));
+      } catch (e) { /* no beep */ }
+    }
+
+    // Phones stop the camera when you switch apps; turn it back on when you come back.
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        scanner.wasOn = !!scanner.stream;
+        stopScanner();
+      } else if (scanner.wasOn && panel && document.body.contains(panel)) {
+        scanner.wasOn = false;
+        startScanner();
+      }
+    });
+
+    function drawScanButton() {
+      if (!scanBtn) return;
+      scanBtn.disabled = false;
+      scanBtn.textContent = scanner.stream ? 'Stop scanner' : 'Start scanner';
+      scanBtn.classList.toggle('on', !!scanner.stream);
+    }
+
+    /* ---------- List page ---------- */
+
+    var msgBox, listBox, saveBtn, jobInput, nameInput;
+    var nodes = {};       // card key -> its box on the page
+    var flashKey = null;
+
+    function say(text, kind) {
+      if (!msgBox) return;
+      msgBox.className = 'msg' + (kind ? ' ' + kind : '');
+      msgBox.textContent = text || '';
+    }
+
+    function addItem(item, how) {
+      var single = item.options.length === 1;
+      // A split item (Short / Long) that already has its choice picked gets a second card, for the other one.
+      var existing = state.cards.filter(function (c) { return c.id === item.id && (single || !c.line); })[0];
+      if (existing) {
+        state.cards.splice(state.cards.indexOf(existing), 1);
+        state.cards.unshift(existing);
+        flashKey = existing.key;
+        say('Already on your list: ' + item.name + '. Change the number if you need to.', '');
+      } else {
+        var card = { key: newId(), id: item.id, line: single ? item.options[0].line : '', qty: 1 };
+        state.cards.unshift(card);
+        flashKey = card.key;
+        say((how === 'scan' ? 'Got it: ' : 'Added: ') + item.name + (single ? '' : '. Pick which one.'), 'ok');
+      }
+      saveDraft();
+      drawList();
+      // Bring the newest card into view, just under the scanner when it's on.
+      var under = scanner.stream ? panel.offsetHeight : 0;
+      window.scrollTo(0, Math.max(0, listBox.offsetTop - under - 60));
+    }
+
+    function unitText(card) {
+      var option = optionOf(card);
+      if (!option) return '';
+      return option.pieces ? 'pieces (a box holds ' + option.pieces + ')' : (option.unit || '');
+    }
+
+    function cardNode(card) {
+      var item = itemOf(card);
+      var node = h('div', { className: 'card' });
+      var qtyInput = h('input', { inputMode: 'numeric', autocomplete: 'off', maxLength: 3, value: String(card.qty || ''), ariaLabel: 'How many ' + item.name });
+      var unitLine = h('p', { className: 'unit', textContent: unitText(card) });
+
+      function setQty(n) {
+        card.qty = n;
+        saveDraft();
+      }
+      qtyInput.addEventListener('focus', function () { qtyInput.select(); });
+      qtyInput.addEventListener('input', function () {
+        qtyInput.value = qtyInput.value.replace(/[^0-9]/g, '');
+        setQty(parseInt(qtyInput.value, 10) || 0);
+      });
+      function step(by) {
+        var n = Math.max(1, Math.min(DATA.maxQty, (card.qty || 0) + by));
+        qtyInput.value = String(n);
+        setQty(n);
+      }
+      var minus = h('button', { type: 'button', textContent: '−', ariaLabel: 'One less' });
+      var plus = h('button', { type: 'button', textContent: '+', ariaLabel: 'One more' });
+      minus.addEventListener('click', function () { step(-1); });
+      plus.addEventListener('click', function () { step(1); });
+
+      var remove = h('button', { type: 'button', className: 'remove', textContent: 'Remove' });
+      remove.addEventListener('click', function () {
+        state.cards.splice(state.cards.indexOf(card), 1);
+        saveDraft();
+        say('Removed ' + item.name + '.', '');
+        drawList();
+      });
+
+      var choices = null;
+      if (item.options.length > 1) {
+        choices = h('div', { role: 'radiogroup', ariaLabel: 'Which one' }, item.options.map(function (o) {
+          var radio = h('input', { type: 'radio', name: 'line-' + card.key, checked: card.line === o.line });
+          radio.addEventListener('change', function () {
+            card.line = o.line;
+            saveDraft();
+            unitLine.textContent = unitText(card);
+            node.classList.remove('bad');
+            var problem = node.querySelector('.problem');
+            if (problem) problem.remove();
+          });
+          return h('label', { className: 'choice' }, [radio, o.line]);
+        }));
+      }
+
+      node.append(
+        h('div', { className: 'top' }, [
+          h('div', { className: 'what' }, [
+            h('div', { className: 'eyebrow', textContent: item.category }),
+            h('div', { className: 'name', textContent: item.name })
+          ]),
+          remove
+        ]),
+        choices || '',
+        h('div', { className: 'stepper' }, [minus, qtyInput, plus]),
+        unitLine
+      );
+      nodes[card.key] = node;
+      return node;
+    }
+
+    function drawList() {
+      listBox.replaceChildren();
+      if (!state.cards.length) {
+        listBox.append(h('div', { className: 'empty', textContent: 'Nothing yet. Tap "Start scanner" below and point the camera at a shelf tag.' }));
+      }
+      state.cards.forEach(function (card) {
+        var node = cardNode(card);
+        listBox.append(node);
+        if (card.key === flashKey) {
+          node.classList.add('flash');
+          setTimeout(function () { node.classList.remove('flash'); }, 1200);
+        }
+      });
+      flashKey = null;
+      document.getElementById('count').textContent = state.cards.length ? ' (' + state.cards.length + ')' : '';
+      saveBtn.textContent = 'Save' + (state.cards.length ? ' ' + state.cards.length : '');
+      saveBtn.disabled = !state.cards.length;
+    }
+
+    function markBad(card, text) {
+      var node = nodes[card.key];
+      node.classList.add('bad');
+      node.append(h('p', { className: 'problem', textContent: text }));
+      var under = scanner.stream ? panel.offsetHeight : 0;
+      window.scrollTo(0, Math.max(0, node.offsetTop - under - 20));
+    }
+
+    function save() {
+      var job = jobInput.value.trim();
+      var crew = nameInput.value.trim();
+      drawList();
+      if (!job) { stopScanner(); say('Type the job name first.', 'error'); window.scrollTo(0, 0); jobInput.focus(); return; }
+      for (var i = 0; i < state.cards.length; i++) {
+        var card = state.cards[i];
+        if (!optionOf(card)) { say('Pick which one for each item.', 'error'); markBad(card, 'Pick which one.'); return; }
+        if (!(card.qty >= 1 && card.qty <= DATA.maxQty)) { say('Put in how many for each item.', 'error'); markBad(card, 'How many?'); return; }
+      }
+      if (state.cards.length > DATA.maxLines) { say('Save at most ' + DATA.maxLines + ' items at a time.', 'error'); return; }
+      store('bdry_name', crew);
+      rememberJob(job);
+
+      // Oldest first, so the sheet reads in the order things came off the shelf.
+      var cards = state.cards.slice().reverse();
+      var lines = cards.map(function (c) { return { itemId: c.id, line: optionOf(c).line, qty: c.qty, entryId: c.key }; });
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+      say('Saving ' + lines.length + (lines.length === 1 ? ' item' : ' items') + '...', '');
+      api('logPulls', { job: job, crew: crew, kind: state.kind, lines: lines })
+        .then(function (result) {
+          forget(DRAFT_KEY);
+          var kind = state.kind;
+          state.cards = [];
+          state.kind = 'took'; // bringing back is the rare case, so each new list starts on Taking out
+          showSaved(kind, job, cards, result.entryIds || []);
+        })
+        .catch(function (err) {
+          drawList();
+          if (isPinProblem(err)) { stopScanner(); showPin(err.message + ' Type the shop PIN again. Your list is kept.'); return; }
+          say(err.ours ? err.message : SIGNAL, 'error');
+        });
+    }
+
+    // "3 sheets", "1 box", "8 pieces"; "each" items just show the number.
+    function unitWord(option, count) {
+      if (option.pieces) return count === 1 ? 'piece' : 'pieces';
+      var unit = String(option.unit || '').trim();
+      if (!unit || unit.toLowerCase() === 'each') return '';
+      if (count === 1 || /s$/i.test(unit)) return unit;
+      return /(x|ch|sh)$/i.test(unit) ? unit + 'es' : unit + 's';
+    }
+
+    function showSaved(kind, job, cards, entryIds) {
+      stopScanner();
+      var undoBtn = h('button', { type: 'button', className: 'undo', textContent: 'Undo this save (wrong numbers or items)' });
+      var newBtn = h('button', { type: 'button', className: 'next', textContent: 'Start a new list' });
+      newBtn.addEventListener('click', function () { showList(''); });
+      undoBtn.addEventListener('click', function () {
+        undoBtn.disabled = true;
+        undoBtn.textContent = 'Undoing...';
+        api('undoPulls', { entryIds: entryIds })
+          .then(function (result) {
+            if (result.removed && !result.tooLate) {
+              // Put the list back so it can be fixed and saved again.
+              state.cards = cards.slice().reverse().map(function (c) { return { key: newId(), id: c.id, line: c.line, qty: c.qty }; });
+              state.kind = kind;
+              saveDraft();
+              showList('Undone. Nothing from that save is logged. Your list is back: fix it and save again.');
+            } else {
+              undoBtn.textContent = result.tooLate ? 'Too late to undo here. Tell the office.' : 'Already removed.';
+            }
+          })
+          .catch(function () {
+            undoBtn.disabled = false;
+            undoBtn.textContent = 'Undo this save (wrong numbers or items)';
+            say('Undo did not go through. Check your signal and tap again.', 'error');
+          });
+      });
+      msgBox = h('p', { className: 'msg', role: 'status' });
+      app.replaceChildren(
+        msgBox,
+        h('div', { className: 'result' }, [
+          h('div', { className: 'badge', textContent: '✓', ariaHidden: 'true' }),
+          h('h1', { textContent: 'Saved ' + cards.length + (cards.length === 1 ? ' item' : ' items') }),
+          h('p', { className: 'subtle', textContent: (kind === 'back' ? 'Brought back' : 'Took') + ' for job: ' + job })
+        ]),
+        h('ul', { className: 'saved' }, cards.map(function (c) {
+          var option = optionOf(c);
+          var word = unitWord(option, c.qty);
+          return h('li', {}, [h('b', { textContent: c.qty + ' ' }), (word ? word + ' · ' : '') + option.line]);
+        })),
+        newBtn,
+        undoBtn,
+        h('p', { className: 'subtle', style: 'margin-top:10px;text-align:center', textContent: 'Undo works for ' + DATA.undoMinutes + ' minutes.' })
+      );
+      document.querySelector('.bar').hidden = true;
+      window.scrollTo(0, 0);
+    }
+
+    function showList(notice) {
+      var jobs = recentJobs();
+      jobInput = h('input', { id: 'job', autocomplete: 'off', maxLength: 80, value: jobs[0] || '', placeholder: 'Customer or job name' });
+      jobInput.setAttribute('list', 'jobs');
+      nameInput = h('input', { id: 'crew', autocomplete: 'given-name', maxLength: 60, value: stored('bdry_name', '') });
+
+      function kindButton(key, text) {
+        var btn = h('button', { type: 'button', textContent: text });
+        btn.setAttribute('aria-pressed', String(state.kind === key));
+        btn.addEventListener('click', function () {
+          state.kind = key;
+          saveDraft();
+          Array.prototype.forEach.call(btn.parentNode.children, function (b) { b.setAttribute('aria-pressed', String(b === btn)); });
+        });
+        return btn;
+      }
+
+      var picker = h('select', { id: 'pick' }, [h('option', { value: '', textContent: 'Pick an item...' })]);
+      var groups = {};
+      DATA.items.forEach(function (item) {
+        var group = groups[item.category];
+        if (!group) { group = groups[item.category] = h('optgroup', { label: item.category || 'Other' }); picker.append(group); }
+        group.append(h('option', { value: item.id, textContent: item.name }));
+      });
+      picker.addEventListener('change', function () {
+        var item = byId[picker.value.toUpperCase()];
+        picker.value = '';
+        if (item) addItem(item, 'pick');
+      });
+
+      var changePin = h('button', { type: 'button', className: 'linkish', textContent: 'Change shop PIN on this phone' });
+      changePin.addEventListener('click', function () { stopScanner(); showPin(''); });
+
+      video = h('video', { muted: true, autoplay: true, playsInline: true });
+      video.setAttribute('playsinline', '');
+      video.setAttribute('muted', '');
+      aim = h('div', { className: 'aim' });
+      panel = h('div', { className: 'scanner', hidden: true }, [video, aim, h('p', { className: 'hint', textContent: 'Hold a shelf tag inside the box' })]);
+
+      msgBox = h('p', { className: 'msg', role: 'status' });
+      listBox = h('div', { id: 'list' });
+      app.replaceChildren(
+        panel,
+        h('label', { htmlFor: 'job', textContent: 'Job' }),
+        jobInput,
+        h('datalist', { id: 'jobs' }, jobs.map(function (j) { return h('option', { value: j }); })),
+        h('label', { htmlFor: 'crew', textContent: 'Your name' }),
+        nameInput,
+        h('div', { className: 'seg', role: 'group', ariaLabel: 'Taking out or bringing back?' }, [
+          kindButton('took', 'Taking out'),
+          kindButton('back', 'Bringing back')
+        ]),
+        msgBox,
+        h('h2', {}, ['Your list', h('span', { id: 'count' })]),
+        listBox,
+        h('label', { htmlFor: 'pick', textContent: 'No tag on the shelf? Add without a tag:' }),
+        picker,
+        h('p', { className: 'foot' }, [changePin])
+      );
+      document.querySelector('.bar').hidden = false;
+      drawScanButton();
+      drawList();
+      if (notice) say(notice, 'ok');
+      else if (state.cards.length) say('Your unsaved list from before is still here.', '');
+      else say('Tap "Start scanner", then point the camera at each shelf tag. Set how many, and tap Save when you are done.', '');
+      window.scrollTo(0, 0);
+    }
+
+    /* ---------- PIN ---------- */
+
+    function showPin(message) {
+      document.querySelector('.bar').hidden = true;
+      msgBox = h('p', { className: 'msg error', role: 'alert', textContent: message || '' });
+      var input = h('input', { id: 'pin', type: 'password', inputMode: 'numeric', autocomplete: 'off', maxLength: 8, pattern: '[0-9]*' });
+      var go = h('button', { type: 'submit', textContent: 'Go' });
+      var form = h('form', { className: 'pin' }, [
+        h('h1', { textContent: 'Shop PIN' }),
+        h('p', { className: 'subtle', textContent: 'Ask the office for the PIN. This phone remembers it.' }),
+        h('label', { htmlFor: 'pin', textContent: 'PIN' }),
+        input,
+        go,
+        msgBox
+      ]);
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var pin = input.value.trim();
+        if (!/^\d{4,8}$/.test(pin)) { msgBox.textContent = 'Type the 4-digit PIN.'; return; }
+        go.disabled = true;
+        go.textContent = 'Checking...';
+        msgBox.textContent = '';
+        api('catalog', {}, pin)
+          .then(function (data) {
+            store('bdry_pin', pin);
+            store('bdry_catalog', JSON.stringify(data));
+            start(data, '');
+          })
+          .catch(function (err) {
+            go.disabled = false;
+            go.textContent = 'Go';
+            msgBox.textContent = err.ours ? err.message : 'Could not reach the office system. Check your signal and try again.';
+            input.select();
+          });
+      });
+      app.replaceChildren(form);
+      input.focus();
+    }
+
+    function start(data, notice) {
+      useCatalog(data);
+      loadDraft();
+      showList(notice);
+    }
+
+    /* ---------- Bottom bar ---------- */
+
+    scanBtn = h('button', { type: 'button', className: 'scan', textContent: 'Start scanner' });
+    scanBtn.addEventListener('click', function () { if (scanner.stream) stopScanner(); else startScanner(); });
+    saveBtn = h('button', { type: 'button', className: 'save', textContent: 'Save' });
+    saveBtn.addEventListener('click', save);
+    document.body.append(h('div', { className: 'bar', hidden: true }, [h('div', { className: 'inner' }, [scanBtn, saveBtn])]));
+
+    /* ---------- Start ---------- */
+
+    (function boot() {
+      var pin = stored('bdry_pin', '');
+      if (!pin) { showPin(''); return; }
+      var cached = null;
+      try { cached = JSON.parse(stored('bdry_catalog', 'null')); } catch (e) { cached = null; }
+      app.replaceChildren(h('p', { className: 'subtle', style: 'margin-top:20px', textContent: 'Loading the item list...' }));
+      api('catalog')
+        .then(function (data) {
+          store('bdry_catalog', JSON.stringify(data));
+          start(data, '');
+        })
+        .catch(function (err) {
+          if (isPinProblem(err)) { forget('bdry_pin'); showPin(err.message + ' The PIN may have changed.'); return; }
+          if (err.ours) { app.replaceChildren(h('p', { className: 'msg error', textContent: err.message })); return; }
+          // No signal: the list can still be built from the last item list, and saved later.
+          if (cached && cached.items) start(cached, 'No signal right now. You can still scan; Save needs signal.');
+          else app.replaceChildren(h('p', { className: 'msg error', textContent: 'Could not reach the office system. Check your signal and reload this page.' }));
+        });
+    })();
+
+    window.__pull = { readFrame: readFrame, onCode: onCode, idFromCode: idFromCode }; // used by the local demo's tests
+  </script>
+</body>
+</html>
