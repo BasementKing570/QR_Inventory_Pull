@@ -77,6 +77,9 @@
     }
     .scanner .aim.hit { border-color: #3ddc84; }
     .scanner .hint { position: absolute; left: 0; right: 0; bottom: 6px; margin: 0; color: #fff; text-align: center; font-size: 14px; text-shadow: 0 1px 2px #000; }
+    .scanner .torch { position: absolute; top: 8px; right: 8px; width: auto; min-height: 40px; padding: 6px 14px; background: rgba(0,0,0,.55); color: #fff; border: 2px solid #fff; font-size: 15px; }
+    .scanner .torch[hidden] { display: none; }
+    .scanner .info { position: absolute; top: 8px; left: 8px; color: rgba(255,255,255,.8); font-size: 11px; text-shadow: 0 1px 2px #000; }
 
     h2 { font-size: 15px; margin: 22px 0 0; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
     .empty { margin-top: 8px; padding: 18px 14px; border: 2px dashed var(--line); border-radius: 10px; color: var(--muted); text-align: center; }
@@ -246,7 +249,7 @@
     var scanner = { stream: null, timer: null, detector: null, lastText: '', lastAt: 0, wasOn: false, audio: null };
     var canvas = document.createElement('canvas');
     var ctx = canvas.getContext('2d', { willReadFrequently: true });
-    var video, panel, aim, scanBtn;
+    var video, panel, aim, scanBtn, torchBtn, info;
 
     // Android phones read QR codes themselves (fast). Others use jsQR on each video frame.
     if ('BarcodeDetector' in window && BarcodeDetector.getSupportedFormats) {
@@ -256,21 +259,32 @@
     }
 
     // Reads the middle of a frame (inside the white box), so a neighbor's tag at the edge is ignored.
+    // The phone's own reader first (Android). When it finds nothing, the page's reader takes a look
+    // every other frame as a second opinion. Phones without their own reader (iPhones) use the page's.
     function readFrame(source, w, hgt) {
+      scanner.frame = (scanner.frame || 0) + 1;
+      var viaPhone = scanner.detector
+        ? scanner.detector.detect(source).then(function (codes) {
+            var best = null, bestOff = Infinity;
+            codes.forEach(function (code) {
+              var b = code.boundingBox;
+              var off = Math.abs(b.x + b.width / 2 - w / 2) + Math.abs(b.y + b.height / 2 - hgt / 2);
+              if (off < bestOff) { best = code; bestOff = off; }
+            });
+            return best ? best.rawValue : null;
+          }).catch(function () { return null; })
+        : Promise.resolve(null);
+      return viaPhone.then(function (found) {
+        if (found) return found;
+        if (scanner.detector && scanner.frame % 2) return null;
+        return readWithJsQR(source, w, hgt);
+      });
+    }
+
+    function readWithJsQR(source, w, hgt) {
+      if (typeof jsQR !== 'function') return null;
       var side = Math.min(w, hgt) * 0.8;
       var sx = (w - side) / 2, sy = (hgt - side) / 2;
-      if (scanner.detector) {
-        return scanner.detector.detect(source).then(function (codes) {
-          var best = null, bestOff = Infinity;
-          codes.forEach(function (code) {
-            var b = code.boundingBox;
-            var off = Math.abs(b.x + b.width / 2 - w / 2) + Math.abs(b.y + b.height / 2 - hgt / 2);
-            if (off < bestOff) { best = code; bestOff = off; }
-          });
-          return best ? best.rawValue : null;
-        }).catch(function () { return null; });
-      }
-      if (typeof jsQR !== 'function') return Promise.resolve(null);
       // Full detail first (small or far tags), then half size, which copes better with a slightly blurry frame.
       var sizes = [Math.min(720, Math.round(side)), Math.min(400, Math.round(side / 2))];
       for (var i = 0; i < sizes.length; i++) {
@@ -278,9 +292,9 @@
         canvas.width = canvas.height = size;
         ctx.drawImage(source, sx, sy, side, side, 0, 0, size, size);
         var code = jsQR(ctx.getImageData(0, 0, size, size).data, size, size, { inversionAttempts: 'dontInvert' });
-        if (code && code.data) return Promise.resolve(code.data);
+        if (code && code.data) return code.data;
       }
-      return Promise.resolve(null);
+      return null;
     }
 
     function startScanner() {
@@ -298,7 +312,7 @@
       } catch (e) { /* no beep, still works */ }
       scanBtn.disabled = true;
       scanBtn.textContent = 'Starting camera...';
-      navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+      navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } })
         .then(function (stream) {
           scanner.stream = stream;
           video.srcObject = stream;
@@ -307,7 +321,10 @@
         .then(function () {
           panel.hidden = false;
           drawScanButton();
-          say('Point the camera at a shelf tag. It beeps when it reads one.', '');
+          return tuneCamera(scanner.stream.getVideoTracks()[0]);
+        })
+        .then(function () {
+          say('Hold the phone about 8 inches from a shelf tag, with the tag inside the box. It beeps when it reads one.', '');
           loop();
         })
         .catch(function (err) {
@@ -317,6 +334,50 @@
             ? 'The camera is blocked for this page. Allow the camera in your browser settings for this site, then tap Start scanner again.'
             : 'Could not start the camera. Close other apps using it and try again.', 'error');
         });
+    }
+
+    /**
+     * Our shelf tags are small and dense. Phone cameras can't focus closer than a few inches, so held
+     * close the tag is blurry. Zooming in 2x lets the phone stay back where it focuses while the tag
+     * still fills the box. Also asks for continuous focus, and offers the flashlight if the phone has one.
+     */
+    function tuneCamera(track) {
+      var caps = {};
+      try { caps = (track && track.getCapabilities && track.getCapabilities()) || {}; } catch (e) { caps = {}; }
+      scanner.zoom = 1;
+      var steps = [];
+      if (caps.focusMode && caps.focusMode.indexOf('continuous') !== -1) steps.push({ focusMode: 'continuous' });
+      if (caps.zoom && caps.zoom.max >= 1.5) {
+        var zoom = Math.max(caps.zoom.min || 1, Math.min(caps.zoom.max, 2));
+        steps.push({ zoom: zoom });
+      }
+      // One at a time, so a setting this phone refuses doesn't block the others.
+      var chain = Promise.resolve();
+      steps.forEach(function (setting) {
+        chain = chain.then(function () {
+          return track.applyConstraints({ advanced: [setting] }).then(function () {
+            if (setting.zoom) scanner.zoom = setting.zoom;
+          }).catch(function () { /* this phone said no; carry on */ });
+        });
+      });
+      return chain.then(function () {
+        torchBtn.hidden = !caps.torch;
+        torchBtn.textContent = 'Light';
+        scanner.torch = false;
+        // Small print for troubleshooting: picture size, which reader, zoom.
+        info.textContent = (video.videoWidth || '?') + '×' + (video.videoHeight || '?') +
+          (scanner.detector ? ' · phone reader' : ' · page reader') + (scanner.zoom > 1 ? ' · zoom ' + scanner.zoom + '×' : '');
+      });
+    }
+
+    function toggleTorch() {
+      var track = scanner.stream && scanner.stream.getVideoTracks()[0];
+      if (!track) return;
+      var on = !scanner.torch;
+      track.applyConstraints({ advanced: [{ torch: on }] }).then(function () {
+        scanner.torch = on;
+        torchBtn.textContent = on ? 'Light off' : 'Light';
+      }).catch(function () { torchBtn.hidden = true; });
     }
 
     function stopScanner() {
@@ -344,10 +405,12 @@
       scanner.lastText = text;
       scanner.lastAt = now;
       var id = idFromCode(text);
-      var item = id && byId[id.toUpperCase()];
+      // Product boxes have their own QR codes. Quietly skip anything that isn't a BDry shelf tag.
+      if (!id) return;
+      var item = byId[id.toUpperCase()];
       if (!item) {
         feedback(false);
-        say(id ? 'Tag ' + id + ' is not on the item list. Tell the office about this tag.' : 'That QR code is not one of our shelf tags.', 'error');
+        say('Tag ' + id + ' is not on the item list. Tell the office about this tag.', 'error');
         return;
       }
       feedback(true);
@@ -651,7 +714,13 @@
       video.setAttribute('playsinline', '');
       video.setAttribute('muted', '');
       aim = h('div', { className: 'aim' });
-      panel = h('div', { className: 'scanner', hidden: true }, [video, aim, h('p', { className: 'hint', textContent: 'Hold a shelf tag inside the box' })]);
+      torchBtn = h('button', { type: 'button', className: 'torch', textContent: 'Light', hidden: true });
+      torchBtn.addEventListener('click', toggleTorch);
+      info = h('span', { className: 'info' });
+      panel = h('div', { className: 'scanner', hidden: true }, [
+        video, aim, torchBtn, info,
+        h('p', { className: 'hint', textContent: 'Tag inside the box, phone about 8 inches back' })
+      ]);
 
       msgBox = h('p', { className: 'msg', role: 'status' });
       listBox = h('div', { id: 'list' });
